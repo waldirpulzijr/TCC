@@ -1,0 +1,102 @@
+O que foi feito até agora:
+
+1 - Instalar o WSL no windows:
+
+2 - Instalar o Podman:
+
+3 - Criar o Ambiente:
+
+podman compose config
+podman compose -f compose.yaml up --build -d
+podman compose ps
+
+4 - Validar o ambiente:
+
+http://localhost:8080
+
+5 - Conectar no container para validação:
+
+podman exec -it tcc-spark-master bash
+
+6 - Criar um tópico com 4 partições (será utilizado no streaming):
+
+podman exec -it tcc-kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 --create --topic tcc-eventos-4 --partitions 4 --replication-factor 1
+
+7 - Validar as partições: 
+
+podman exec -it tcc-kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 --describe --topic tcc-eventos-4
+
+podman exec -it tcc-kafka ls -lh /tmp/kraft-combined-logs
+
+8 - Criar os Arquivos:
+
+Batch:
+
+- Primeiro experimento batch (Parquet):
+
+Gerar os dados uniformes (100 mil linhas):
+podman exec -it tcc-spark-master /opt/spark/bin/spark-submit --master spark://spark-master:7077 --conf spark.driver.host=spark-master /opt/tcc/jobs/generate_batch_data.py --rows 100000 --distribution uniform
+
+Para ver os arquivos:
+podman exec -it tcc-spark-master ls -lh /opt/tcc/data/raw/uniform
+
+Para ver os dados:
+podman exec -it tcc-spark-master /opt/spark/bin/pyspark --master spark://spark-master:7077 --conf spark.driver.host=spark-master
+
+df = spark.read.parquet("/opt/tcc/data/raw/uniform")
+df.show(10, truncate=False)
+df.printSchema()
+
+--
+
+Gerar os dados com distribuicao assimetrica:
+podman exec -it tcc-spark-master /opt/spark/bin/spark-submit --master spark://spark-master:7077 --conf spark.driver.host=spark-master /opt/tcc/jobs/generate_batch_data.py --rows 100000 --distribution skewed
+
+Para ver os arquivos:
+podman exec -it tcc-spark-master ls -lh /opt/tcc/data/raw/skewed
+
+df = spark.read.parquet("/opt/tcc/data/raw/skewed")
+df.show(10, truncate=False)
+df.printSchema()
+
+--
+
+9 - Executar os jobs:
+
+Uniforme - padrao:
+podman exec -it tcc-spark-master /opt/spark/bin/spark-submit --master spark://spark-master:7077 --conf spark.driver.host=spark-master /opt/tcc/jobs/batch_parquet.py --distribution uniform --strategy default
+
+Uniforme - 4 particoes sem chave:
+podman exec -it tcc-spark-master /opt/spark/bin/spark-submit --master spark://spark-master:7077 --conf spark.driver.host=spark-master /opt/tcc/jobs/batch_parquet.py --distribution uniform --strategy fixed --partitions 4
+
+Uniforme - 16 particoes sem chave:
+podman exec -it tcc-spark-master /opt/spark/bin/spark-submit --master spark://spark-master:7077 --conf spark.driver.host=spark-master /opt/tcc/jobs/batch_parquet.py --distribution uniform --strategy fixed --partitions 16
+
+Uniforme - reparticionamento por customer_id em 4 particoes:
+podman exec -it tcc-spark-master /opt/spark/bin/spark-submit --master spark://spark-master:7077 --conf spark.driver.host=spark-master /opt/tcc/jobs/batch_parquet.py --distribution uniform --strategy by_key --partitions 4
+
+Uniforme - reparticionamento por customer_id em 16 particoes:
+podman exec -it tcc-spark-master /opt/spark/bin/spark-submit --master spark://spark-master:7077 --conf spark.driver.host=spark-master /opt/tcc/jobs/batch_parquet.py --distribution uniform --strategy by_key --partitions 16
+
+--
+
+Assimetrica - padrao:
+podman exec -it tcc-spark-master /opt/spark/bin/spark-submit --master spark://spark-master:7077 --conf spark.driver.host=spark-master /opt/tcc/jobs/batch_parquet.py --distribution skewed --strategy default
+
+Assimetrica - 4 particoes sem chave:
+podman exec -it tcc-spark-master /opt/spark/bin/spark-submit --master spark://spark-master:7077 --conf spark.driver.host=spark-master /opt/tcc/jobs/batch_parquet.py --distribution skewed --strategy fixed --partitions 4
+
+Assimetrica - 16 particoes sem chave:
+podman exec -it tcc-spark-master /opt/spark/bin/spark-submit --master spark://spark-master:7077 --conf spark.driver.host=spark-master /opt/tcc/jobs/batch_parquet.py --distribution skewed --strategy fixed --partitions 16
+
+Assimetrica - reparticionamento por customer_id em 4 particoes:
+podman exec -it tcc-spark-master /opt/spark/bin/spark-submit --master spark://spark-master:7077 --conf spark.driver.host=spark-master /opt/tcc/jobs/batch_parquet.py --distribution skewed --strategy by_key --partitions 4
+
+Assimetrica - reparticionamento por customer_id em 16 particoes:
+podman exec -it tcc-spark-master /opt/spark/bin/spark-submit --master spark://spark-master:7077 --conf spark.driver.host=spark-master /opt/tcc/jobs/batch_parquet.py --distribution skewed --strategy by_key --partitions 16
+
+10 - Validar os resultados:
+
+As medicoes novas ficam em results/batch_runs.csv.
+
+

@@ -1,0 +1,160 @@
+Obs: Sem gerar arquivo de imagens
+
+- Verificar o ambiente:
+
+podman info
+podman compose version
+
+- Subir o Ambiente:
+
+podman compose -f compose.yaml up --build -d
+
+-- O Containerfile é indicado dentro do compose.yaml, em dockerfile: Containerfile
+
+Observações:
+
+O Kafka é uma plataforma que recebe e armazena mensagens para que outros programas as processem. 
+No seu TCC, ele funciona como intermediário: o produtor envia eventos para um tópico, e o Spark lê esses eventos para fazer o processamento streaming.
+
+No seu ambiente, o Databricks foi substituído pelo Apache Spark rodando localmente em containers: o serviço spark-master coordena os jobs, e o spark-worker executa as tarefas.
+
+Basicamente, no compose.yaml estou criando um serviço kafka que recebe e armazena mensagens para que outros programas as processem e um serviço Apache Spark rodando localmente em containers: o serviço spark-master coordena os jobs e o spark-worker executa as tarefas.
+
+Isso mesmo. No compose.yaml, você declara três serviços:
+- Kafka recebe e armazena mensagens nos tópicos, usando o volume kafka_data.
+- Spark Master coordena os aplicativos Spark submetidos ao cluster.
+- Spark Worker oferece recursos de processamento e executa as tarefas distribuídas.
+
+--
+
+podman compose config
+podman compose up --build -d
+podman compose ps
+
+- Validar:
+
+http://localhost:8080
+
+- Baixar:
+
+podman compose stop
+
+- Baixar e Remover:
+
+podman compose down
+
+- Subir:
+
+podman compose start
+
+- Criar um tópico com 4 partições,
+
+podman exec -it tcc-kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 --create --topic tcc-eventos-4 --partitions 4 --replication-factor 1
+
+-- ver as partições: 
+
+podman exec -it tcc-kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 --describe --topic tcc-eventos-4
+
+podman exec -it tcc-kafka ls -lh /tmp/kraft-combined-logs
+
+
+
+- Jobs:
+
+podman exec tcc-spark-master mkdir -p /tmp/spark-ivy
+
+Streaming usa uma das cinco estrategias abaixo. Execute uma por vez; o job fica ativo ate Ctrl+C. As estrategias fixed distribuem sem chave; by_key usa customer_id.
+
+Padrão:
+podman exec -it tcc-spark-master /opt/spark/bin/spark-submit --master spark://spark-master:7077 --conf spark.driver.host=spark-master --conf spark.jars.ivy=/tmp/spark-ivy --packages org.apache.spark:spark-sql-kafka-0-10_2.13:4.1.3 /opt/tcc/jobs/stream_kafka.py --topic tcc-eventos-4 --strategy default
+
+4 particoes fixas:
+podman exec -it tcc-spark-master /opt/spark/bin/spark-submit --master spark://spark-master:7077 --conf spark.driver.host=spark-master --conf spark.jars.ivy=/tmp/spark-ivy --packages org.apache.spark:spark-sql-kafka-0-10_2.13:4.1.3 /opt/tcc/jobs/stream_kafka.py --topic tcc-eventos-4 --strategy fixed --partitions 4
+
+16 particoes fixas:
+podman exec -it tcc-spark-master /opt/spark/bin/spark-submit --master spark://spark-master:7077 --conf spark.driver.host=spark-master --conf spark.jars.ivy=/tmp/spark-ivy --packages org.apache.spark:spark-sql-kafka-0-10_2.13:4.1.3 /opt/tcc/jobs/stream_kafka.py --topic tcc-eventos-4 --strategy fixed --partitions 16
+
+4 particoes por customer_id:
+podman exec -it tcc-spark-master /opt/spark/bin/spark-submit --master spark://spark-master:7077 --conf spark.driver.host=spark-master --conf spark.jars.ivy=/tmp/spark-ivy --packages org.apache.spark:spark-sql-kafka-0-10_2.13:4.1.3 /opt/tcc/jobs/stream_kafka.py --topic tcc-eventos-4 --strategy by_key --partitions 4
+
+16 particoes por customer_id:
+podman exec -it tcc-spark-master /opt/spark/bin/spark-submit --master spark://spark-master:7077 --conf spark.driver.host=spark-master --conf spark.jars.ivy=/tmp/spark-ivy --packages org.apache.spark:spark-sql-kafka-0-10_2.13:4.1.3 /opt/tcc/jobs/stream_kafka.py --topic tcc-eventos-4 --strategy by_key --partitions 16
+
+podman exec -it tcc-spark-master python3 /opt/tcc/jobs/producer_kafka.py
+
+
+-- conectar no container
+
+podman cp "D:\Waldir\Cursos\Facens\TCC\Projetos\WSL\jobs\stream_kafka.py" tcc-spark-master:/tmp/stream_kafka.py
+
+podman exec -it tcc-spark-master bash
+
+------------------------------------------------
+
+Batch:
+
+- Primeiro experimento batch (Parquet):
+
+Gerar os dados uniformes (100 mil linhas):
+podman exec -it tcc-spark-master /opt/spark/bin/spark-submit --master spark://spark-master:7077 --conf spark.driver.host=spark-master /opt/tcc/jobs/generate_batch_data.py --rows 100000 --distribution uniform
+
+Para ver os arquivos:
+podman exec -it tcc-spark-master ls -lh /opt/tcc/data/raw/uniform
+
+Para ver os dados:
+podman exec -it tcc-spark-master /opt/spark/bin/pyspark --master spark://spark-master:7077 --conf spark.driver.host=spark-master
+
+df = spark.read.parquet("/opt/tcc/data/raw/uniform")
+df.show(10, truncate=False)
+df.printSchema()
+
+--
+
+Gerar os dados com distribuicao assimetrica:
+podman exec -it tcc-spark-master /opt/spark/bin/spark-submit --master spark://spark-master:7077 --conf spark.driver.host=spark-master /opt/tcc/jobs/generate_batch_data.py --rows 100000 --distribution skewed
+
+Para ver os arquivos:
+podman exec -it tcc-spark-master ls -lh /opt/tcc/data/raw/skewed
+
+df = spark.read.parquet("/opt/tcc/data/raw/skewed")
+df.show(10, truncate=False)
+df.printSchema()
+
+--
+
+Executar quatro estrategias nos dois conjuntos. O novo CSV preserva as medicoes anteriores:
+
+Uniforme - padrao:
+podman exec -it tcc-spark-master /opt/spark/bin/spark-submit --master spark://spark-master:7077 --conf spark.driver.host=spark-master /opt/tcc/jobs/batch_parquet.py --distribution uniform --strategy default
+
+Uniforme - 4 particoes sem chave:
+podman exec -it tcc-spark-master /opt/spark/bin/spark-submit --master spark://spark-master:7077 --conf spark.driver.host=spark-master /opt/tcc/jobs/batch_parquet.py --distribution uniform --strategy fixed --partitions 4
+
+Uniforme - 16 particoes sem chave:
+podman exec -it tcc-spark-master /opt/spark/bin/spark-submit --master spark://spark-master:7077 --conf spark.driver.host=spark-master /opt/tcc/jobs/batch_parquet.py --distribution uniform --strategy fixed --partitions 16
+
+Uniforme - reparticionamento por customer_id em 4 particoes:
+podman exec -it tcc-spark-master /opt/spark/bin/spark-submit --master spark://spark-master:7077 --conf spark.driver.host=spark-master /opt/tcc/jobs/batch_parquet.py --distribution uniform --strategy by_key --partitions 4
+
+Uniforme - reparticionamento por customer_id em 4 particoes:
+podman exec -it tcc-spark-master /opt/spark/bin/spark-submit --master spark://spark-master:7077 --conf spark.driver.host=spark-master /opt/tcc/jobs/batch_parquet.py --distribution uniform --strategy by_key --partitions 16
+
+Assimetrica - padrao:
+podman exec -it tcc-spark-master /opt/spark/bin/spark-submit --master spark://spark-master:7077 --conf spark.driver.host=spark-master /opt/tcc/jobs/batch_parquet.py --distribution skewed --strategy default
+
+Assimetrica - 4 particoes sem chave:
+podman exec -it tcc-spark-master /opt/spark/bin/spark-submit --master spark://spark-master:7077 --conf spark.driver.host=spark-master /opt/tcc/jobs/batch_parquet.py --distribution skewed --strategy fixed --partitions 4
+
+Assimetrica - 16 particoes sem chave:
+podman exec -it tcc-spark-master /opt/spark/bin/spark-submit --master spark://spark-master:7077 --conf spark.driver.host=spark-master /opt/tcc/jobs/batch_parquet.py --distribution skewed --strategy fixed --partitions 16
+
+Assimetrica - reparticionamento por customer_id em 4 particoes:
+podman exec -it tcc-spark-master /opt/spark/bin/spark-submit --master spark://spark-master:7077 --conf spark.driver.host=spark-master /opt/tcc/jobs/batch_parquet.py --distribution skewed --strategy by_key --partitions 4
+
+Assimetrica - reparticionamento por customer_id em 4 particoes:
+podman exec -it tcc-spark-master /opt/spark/bin/spark-submit --master spark://spark-master:7077 --conf spark.driver.host=spark-master /opt/tcc/jobs/batch_parquet.py --distribution skewed --strategy by_key --partitions 16
+
+As medicoes novas ficam em results/batch_runs_corrigido.csv.
+
+default, 4 partições fixa, 16 partições fixa, 4 partições por chave e 16 partições por chave
+

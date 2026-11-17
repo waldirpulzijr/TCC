@@ -1,0 +1,199 @@
+import argparse
+import csv
+import json
+import os
+import time
+from datetime import datetime, timezone
+from urllib.error import URLError
+from urllib.parse import urlencode
+from urllib.request import urlopen
+
+from pyspark.sql import SparkSession
+from pyspark.sql.functions import count, sum as sum_
+
+
+FIELDS = [
+    "timestamp_utc",
+    "distribution",
+    "strategy",
+    "requested_partitions",
+    "partition_key",
+    "spark_sql_shuffle_partitions",
+    "input_rows",
+    "groups",
+    "elapsed_seconds",
+    "input_path",
+]
+
+METRIC_FIELDS = [
+    "timestamp_utc", "application_id", "distribution", "strategy",
+    "requested_partitions", "partition_key", "input_rows", "elapsed_seconds",
+    "throughput_rows_per_second", "shuffle_read_bytes", "shuffle_write_bytes",
+    "num_stages", "num_tasks", "stage_task_duration_quantiles_json", "metrics_error",
+]
+
+
+def collect_spark_ui_metrics(spark_context):
+    """Read shuffle and per-stage task summaries from this application's Spark UI."""
+    ui_url = spark_context.uiWebUrl
+    if not ui_url:
+        raise RuntimeError("Spark UI URL indisponivel")
+
+    app_id = spark_context.applicationId
+    query = urlencode({"withSummaries": "true", "quantiles": "0.0,0.5,0.95,1.0"})
+    endpoint = f"{ui_url.rstrip('/')}/api/v1/applications/{app_id}/stages?{query}"
+    last_error = None
+    for _ in range(20):
+        try:
+            with urlopen(endpoint, timeout=3) as response:
+                stages = json.loads(response.read().decode("utf-8"))
+            stage_rows = []
+            for stage in stages:
+                distributions = stage.get("taskMetricsDistributions") or {}
+                stage_rows.append({
+                    "stage_id": stage.get("stageId"),
+                    "stage_attempt_id": stage.get("attemptId"),
+                    "name": stage.get("name"),
+                    "num_tasks": stage.get("numTasks", 0),
+                    "shuffle_read_bytes": stage.get("shuffleReadBytes", 0),
+                    "shuffle_write_bytes": stage.get("shuffleWriteBytes", 0),
+                    "task_duration_quantiles_ms": distributions.get("duration", []),
+                })
+            return {
+                "application_id": app_id,
+                "stages": stage_rows,
+                "shuffle_read_bytes": sum(s["shuffle_read_bytes"] for s in stage_rows),
+                "shuffle_write_bytes": sum(s["shuffle_write_bytes"] for s in stage_rows),
+                "num_stages": len(stage_rows),
+                "num_tasks": sum(s["num_tasks"] for s in stage_rows),
+            }
+        except (URLError, TimeoutError, json.JSONDecodeError) as exc:
+            last_error = exc
+            time.sleep(0.25)
+    raise RuntimeError(f"Nao foi possivel ler as metricas da Spark UI: {last_error}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Executa benchmark batch sobre dados Parquet.")
+    parser.add_argument("--distribution", choices=["uniform", "skewed"], default="uniform")
+    parser.add_argument(
+        "--strategy",
+        choices=["default", "fixed", "by_key"],
+        required=True,
+        help="default: sem reparticionamento; fixed: round-robin; by_key: hash por customer_id",
+    )
+    parser.add_argument("--partitions", type=int, default=4)
+    parser.add_argument("--input", default=None)
+    parser.add_argument("--results", default="/opt/tcc/results/batch_runs.csv")
+    parser.add_argument("--metrics-results", default="/opt/tcc/results/batch_metrics.csv")
+    args = parser.parse_args()
+
+    if args.partitions < 1:
+        parser.error("--partitions deve ser um inteiro positivo")
+    if args.strategy == "default" and args.partitions != 4:
+        parser.error("--partitions só se aplica às estratégias fixed e by_key")
+
+    input_path = args.input or f"/opt/tcc/data/raw/{args.distribution}"
+    spark = SparkSession.builder.appName("TCC-Batch-Parquet").getOrCreate()
+    source = spark.read.parquet(input_path)
+    shuffle_setting = spark.conf.get("spark.sql.shuffle.partitions")
+
+    if args.strategy == "default":
+        prepared = source
+        requested_partitions = "default"
+        partition_key = "none"
+    elif args.strategy == "fixed":
+        prepared = source.repartition(args.partitions)
+        requested_partitions = str(args.partitions)
+        partition_key = "none"
+    else:
+        prepared = source.repartition(args.partitions, "customer_id")
+        requested_partitions = str(args.partitions)
+        partition_key = "customer_id"
+
+    started = time.perf_counter()
+    aggregates = (
+        prepared.groupBy("customer_id")
+        .agg(count("*").alias("event_count"), sum_("amount").alias("amount_sum"))
+        .collect()
+    )
+    elapsed = time.perf_counter() - started
+    input_rows = sum(row["event_count"] for row in aggregates)
+    try:
+        ui_metrics = collect_spark_ui_metrics(spark.sparkContext)
+        metrics_error = ""
+    except RuntimeError as exc:
+        ui_metrics = {
+            "application_id": spark.sparkContext.applicationId,
+            "stages": [], "shuffle_read_bytes": "", "shuffle_write_bytes": "",
+            "num_stages": "", "num_tasks": "",
+        }
+        metrics_error = str(exc)
+
+    results_dir = os.path.dirname(args.results)
+    if results_dir:
+        os.makedirs(results_dir, exist_ok=True)
+    new_file = not os.path.exists(args.results) or os.path.getsize(args.results) == 0
+    with open(args.results, "a", newline="", encoding="utf-8") as output_file:
+        writer = csv.DictWriter(output_file, fieldnames=FIELDS)
+        if new_file:
+            writer.writeheader()
+        writer.writerow(
+            {
+                "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+                "distribution": args.distribution,
+                "strategy": args.strategy,
+                "requested_partitions": requested_partitions,
+                "partition_key": partition_key,
+                "spark_sql_shuffle_partitions": shuffle_setting,
+                "input_rows": input_rows,
+                "groups": len(aggregates),
+                "elapsed_seconds": f"{elapsed:.6f}",
+                "input_path": input_path,
+            }
+        )
+
+    metrics_dir = os.path.dirname(args.metrics_results)
+    if metrics_dir:
+        os.makedirs(metrics_dir, exist_ok=True)
+    metrics_new_file = (
+        not os.path.exists(args.metrics_results)
+        or os.path.getsize(args.metrics_results) == 0
+    )
+    with open(args.metrics_results, "a", newline="", encoding="utf-8") as metrics_file:
+        metrics_writer = csv.DictWriter(metrics_file, fieldnames=METRIC_FIELDS)
+        if metrics_new_file:
+            metrics_writer.writeheader()
+        metrics_writer.writerow({
+            "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+            "application_id": ui_metrics["application_id"],
+            "distribution": args.distribution,
+            "strategy": args.strategy,
+            "requested_partitions": requested_partitions,
+            "partition_key": partition_key,
+            "input_rows": input_rows,
+            "elapsed_seconds": f"{elapsed:.6f}",
+            "throughput_rows_per_second": f"{input_rows / elapsed:.3f}" if elapsed else "",
+            "shuffle_read_bytes": ui_metrics["shuffle_read_bytes"],
+            "shuffle_write_bytes": ui_metrics["shuffle_write_bytes"],
+            "num_stages": ui_metrics["num_stages"],
+            "num_tasks": ui_metrics["num_tasks"],
+            "stage_task_duration_quantiles_json": json.dumps(ui_metrics["stages"], ensure_ascii=False),
+            "metrics_error": metrics_error,
+        })
+
+    print(
+        f"Batch concluido: distribuicao={args.distribution}, estrategia={args.strategy}, "
+        f"particoes_solicitadas={requested_partitions}, chave={partition_key}, "
+        f"spark.sql.shuffle.partitions={shuffle_setting}, linhas={input_rows}, "
+        f"grupos={len(aggregates)}, tempo_s={elapsed:.6f}"
+    )
+    print(f"Resultado acumulado em: {args.results}")
+    print(f"Metricas detalhadas em: {args.metrics_results}")
+    if metrics_error:
+        print(f"Aviso: {metrics_error}")
+    spark.stop()
+
+
+if __name__ == "__main__":
+    main()

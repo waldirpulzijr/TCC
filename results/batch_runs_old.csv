@@ -1,0 +1,7 @@
+timestamp_utc,distribution,partition_strategy,spark_sql_shuffle_partitions,input_rows,groups,elapsed_seconds,input_path
+2026-11-15T20:09:10.903041+00:00,uniform,default,200,100000,1000,5.638158,/opt/tcc/data/raw/uniform
+2026-11-15T20:09:39.144233+00:00,uniform,4,200,100000,1000,6.506599,/opt/tcc/data/raw/uniform
+2026-11-15T20:10:58.534847+00:00,uniform,16,200,100000,1000,6.515719,/opt/tcc/data/raw/uniform
+2026-11-15T20:12:33.360353+00:00,skewed,default,200,100000,1000,4.682333,/opt/tcc/data/raw/skewed
+2026-11-15T20:13:01.361433+00:00,skewed,4,200,100000,1000,4.628304,/opt/tcc/data/raw/skewed
+2026-11-15T20:13:24.433883+00:00,skewed,16,200,100000,1000,5.198951,/opt/tcc/data/raw/skewed

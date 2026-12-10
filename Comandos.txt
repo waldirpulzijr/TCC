@@ -33,7 +33,8 @@ podman compose ps
 
 - Validar:
 
-http://localhost:8080
+http://localhost:8080 — Spark Master: mostra o cluster e os workers.
+http://localhost:4040 — Spark UI da aplicação: mostra jobs, estágios, tarefas e métricas de Shuffle
 
 - Baixar:
 
@@ -42,6 +43,7 @@ podman compose stop
 - Baixar e Remover:
 
 podman compose down
+podman compose down -v
 
 - Subir:
 
@@ -91,9 +93,31 @@ podman exec -it tcc-spark-master bash
 
 ------------------------------------------------
 
+o meu entendimento é:
+sem repartition (Significa que não há um repartition explícito;)
+com repartition 4 sem chave (mais ou menos 25 mil registros por partição)
+com repartition 16 sem chave (mais ou menos 6,25 mil registros por partição)
+com repartition 4 com chave  (depende da distribuição por chave)
+com repartition 16 com chave (depende da distribuição por chave)
+
+- tempo: application_elapsed_seconds
+- latencia: elapsed_seconds
+- Throughput: throughput_rows_per_second — calculado como input_rows / elapsed_seconds.
+- Shuffle Read: shuffle_read_bytes.
+- Shuffle Write: shuffle_write_bytes
+
+Latência, no seu Batch, é o tempo entre iniciar a operação medida e receber o resultado.
+Throughput é a quantidade de registros processados por unidade de tempo.
+Shuffle Read é a quantidade de dados que as tarefas leem depois que o Spark os redistribui entre partições — por exemplo, para reunir os registros por customer_id.
+Shuffle Write é a quantidade de dados que as tarefas gravam para redistribuí-los entre partições, para que etapas seguintes possam lê-los.
+
+-------------
+
 Batch:
 
 - Primeiro experimento batch (Parquet):
+
+podman exec -it tcc-spark-master rm -rf /opt/tcc/data/raw/uniform
 
 Gerar os dados uniformes (100 mil linhas):
 podman exec -it tcc-spark-master /opt/spark/bin/spark-submit --master spark://spark-master:7077 --conf spark.driver.host=spark-master /opt/tcc/jobs/generate_batch_data.py --rows 100000 --distribution uniform
@@ -108,18 +132,46 @@ df = spark.read.parquet("/opt/tcc/data/raw/uniform")
 df.show(10, truncate=False)
 df.printSchema()
 
+pelo bash:
+
+conectar no container
+podman exec -it tcc-spark-master bash
+
+/opt/spark/bin/pyspark --master spark://spark-master:7077 --conf spark.driver.host=spark-master
+
+df = spark.read.parquet("/opt/tcc/data/raw/uniform")
+df.coalesce(1).write.mode("overwrite").option("header", "true").csv("/opt/tcc/data/export/uniform_csv")
+
+cp /opt/tcc/data/export/uniform_csv/part-00000-c69f1fc9-7993-4940-b347-a92ed3969bb9-c000.csv /opt/tcc/results
+
 --
+
+podman exec -it tcc-spark-master rm -rf /opt/tcc/data/raw/skewed
 
 Gerar os dados com distribuicao assimetrica:
 podman exec -it tcc-spark-master /opt/spark/bin/spark-submit --master spark://spark-master:7077 --conf spark.driver.host=spark-master /opt/tcc/jobs/generate_batch_data.py --rows 100000 --distribution skewed
+podman exec -it tcc-spark-master /opt/spark/bin/spark-submit --master spark://spark-master:7077 --conf spark.driver.host=spark-master /opt/tcc/jobs/generate_batch_data.py --rows 100000 --distribution skewed --hot-key-percent 30
 
 Para ver os arquivos:
 podman exec -it tcc-spark-master ls -lh /opt/tcc/data/raw/skewed
+
+Para ver os dados:
+podman exec -it tcc-spark-master /opt/spark/bin/pyspark --master spark://spark-master:7077 --conf spark.driver.host=spark-master
 
 df = spark.read.parquet("/opt/tcc/data/raw/skewed")
 df.show(10, truncate=False)
 df.printSchema()
 
+pelo bash:
+
+conectar no container
+podman exec -it tcc-spark-master bash
+
+/opt/spark/bin/pyspark --master spark://spark-master:7077 --conf spark.driver.host=spark-master
+
+df = spark.read.parquet("/opt/tcc/data/raw/skewed")
+df.coalesce(1).write.mode("overwrite").option("header", "true").option("sep", ";").csv("/opt/tcc/data/export/skewed_csv")
+  
 --
 
 Executar quatro estrategias nos dois conjuntos. O novo CSV preserva as medicoes anteriores:

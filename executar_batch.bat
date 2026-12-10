@@ -1,6 +1,10 @@
 @echo off
 setlocal
 
+for %%R in (1 2 3) do (
+echo.
+echo ===== Repeticao %%R de 3 =====
+
 echo Uniforme - padrao:
 podman exec -i tcc-spark-master /opt/spark/bin/spark-submit --master spark://spark-master:7077 --conf spark.driver.host=spark-master /opt/tcc/jobs/batch_parquet.py --distribution uniform --strategy default
 if errorlevel 1 goto erro
@@ -49,9 +53,10 @@ echo.
 echo Assimetrica - reparticionamento por customer_id em 16 particoes:
 podman exec -i tcc-spark-master /opt/spark/bin/spark-submit --master spark://spark-master:7077 --conf spark.driver.host=spark-master /opt/tcc/jobs/batch_parquet.py --distribution skewed --strategy by_key --partitions 16
 if errorlevel 1 goto erro
+)
 
 echo.
-echo Todos os experimentos foram concluidos.
+echo Todas as 3 repeticoes dos experimentos foram concluidas.
 goto fim
 
 :erro

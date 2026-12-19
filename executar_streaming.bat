@@ -1,6 +1,12 @@
 @echo off
 setlocal
 
+echo Publicar os dados no topico:
+podman exec -it tcc-spark-master python3 /opt/tcc/jobs/producer_kafka.py --input /opt/tcc/data/raw/uniform_kafka_json --topic tcc-uniform-100k-v1 --expected-rows 100000
+if errorlevel 1 goto erro
+podman exec -it tcc-spark-master python3 /opt/tcc/jobs/producer_kafka.py --input /opt/tcc/data/raw/skewed_kafka_json --topic tcc-skewed30-100k-v1 --expected-rows 100000
+if errorlevel 1 goto erro
+
 echo Este arquivo executa cada configuracao de streaming 3 vezes.
 echo Os topicos devem existir, ter 4 particoes e conter exatamente 100000 eventos.
 echo.

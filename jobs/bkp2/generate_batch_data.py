@@ -1,0 +1,55 @@
+import argparse
+
+from pyspark.sql import SparkSession
+from pyspark.sql.functions import col, lit, pmod, when, xxhash64
+
+def main():
+    parser = argparse.ArgumentParser(description="Gera dados sinteticos Parquet para o TCC.")
+    parser.add_argument("--rows", type=int, default=100000)
+    parser.add_argument("--distribution", choices=["uniform", "skewed"], default="uniform")
+    parser.add_argument(
+        "--hot-key-percent",
+        type=int,
+        default=50,
+        help="Percentual dos registros skewed direcionado a customer_id=0 (1-99)",
+    )
+    parser.add_argument("--output", default=None)
+    args = parser.parse_args()
+
+    if args.rows < 1:
+        parser.error("--rows deve ser um inteiro positivo")
+    if not 1 <= args.hot_key_percent <= 99:
+        parser.error("--hot-key-percent deve estar entre 1 e 99")
+
+    output = args.output or f"/opt/tcc/data/raw/{args.distribution}"
+    spark = SparkSession.builder.appName("TCC-Geracao-Parquet").getOrCreate()
+
+    base = spark.range(args.rows)
+    hashed_key = pmod(xxhash64(col("id")), lit(1000)).cast("int")
+    if args.distribution == "uniform":
+        customer_id = hashed_key
+    else:
+        other_customer_key = (pmod(xxhash64(col("id")), lit(999)) + 1).cast("int")
+        is_hot_key = pmod(col("id"), lit(100)) < lit(args.hot_key_percent)
+        customer_id = when(is_hot_key, lit(0)).otherwise(other_customer_key)
+
+    events = (
+        base.withColumn("customer_id", customer_id)
+        .withColumn("amount", (pmod(xxhash64(col("id")), lit(10000)).cast("double") / 100.0) + 1.0)
+        .withColumn("event_type", when(pmod(col("id"), lit(3)) == 0, lit("compra")).otherwise(lit("visualizacao")))
+    )
+
+    events.write.mode("overwrite").parquet(output)
+    skew_info = (
+        f"; chave_dominante=0; percentual={args.hot_key_percent}%"
+        if args.distribution == "skewed"
+        else ""
+    )
+    print(
+        f"Dados gerados: {args.rows} linhas; distribuicao={args.distribution}"
+        f"{skew_info}; caminho={output}"
+    )
+    spark.stop()
+
+if __name__ == "__main__":
+    main()

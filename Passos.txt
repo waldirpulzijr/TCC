@@ -34,11 +34,19 @@ podman exec -it tcc-spark-master bash
 
 -----------------------------------------------------
 
-6 - Cria os topicos:
+6 - Topicos:
+
+6.1 - Criar:
 
 podman exec -it tcc-kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 --create --topic tcc-uniform-100k-v1 --partitions 4 --replication-factor 1
 
 podman exec -it tcc-kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 --create --topic tcc-skewed30-100k-v1 --partitions 4 --replication-factor 1
+
+6.2 - Limpar:
+
+podman exec -it tcc-kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 --delete --topic tcc-uniform-100k-v1
+
+podman exec -it tcc-kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 --delete --topic tcc-skewed30-100k-v1
 
 -----------------------------------------------------
 
